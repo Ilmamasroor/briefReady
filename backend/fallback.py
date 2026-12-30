@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from backend.models import Item, ModelOutput, Option
+from models import Item, ModelOutput, Option
 
 TBD = "To be confirmed"
 

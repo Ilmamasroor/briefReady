@@ -19,7 +19,7 @@ from typing import Any
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
-from backend.models import ModelOutput
+from models import ModelOutput
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(dotenv_path=ENV_PATH, override=False)
