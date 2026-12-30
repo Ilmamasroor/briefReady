@@ -36,7 +36,7 @@ def _analyse(text: str) -> tuple[ModelOutput, str]:
     try:
         return extract(text), "ai"
     except Exception as error:  # any model failure
-        logging.warning("extract failed: %s", type(error).__name__)
+        logging.warning("extract failed: %s", str(error)[:300])
     return fallback(text), "fallback"
 
 
