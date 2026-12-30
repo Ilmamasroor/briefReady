@@ -63,7 +63,9 @@ def verify(text: str, out: ModelOutput) -> ModelOutput:
     # Topics nobody mentioned
     covered = " ".join(f"{i.label} {i.quote or ''}" for i in items).lower()
     for label, category, priority, keywords, question in REQUIRED:
-        if not any(re.search(rf"\b{k}", covered) for k in keywords):
+        # any listed feature covers "Features", whatever its label (e.g. "Enquiry form")
+        has_feature = category == "feature" and any(i.category == "feature" for i in items)
+        if not has_feature and not any(re.search(rf"\b{k}", covered) for k in keywords):
             items.append(Item(
                 id="", category=category, label=label, status="missing",
                 value=TBC, question=question, priority=priority))

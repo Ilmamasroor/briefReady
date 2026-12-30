@@ -40,3 +40,10 @@ def test_quote_matching_ignores_case_and_spacing():
                 value="Online shop", quote="online shop")
     result = verify("I need an Online   Shop.", ModelOutput(summary="s", items=[real]))
     assert next(i for i in result.items if i.label == "Shop").quote == "Online   Shop"
+
+
+def test_named_feature_covers_features_topic():
+    form = Item(id="x", category="feature", label="Enquiry form", status="confirmed",
+                value="Enquiry form", quote="enquiry form")
+    result = verify("Include an enquiry form", ModelOutput(summary="s", items=[form]))
+    assert not any(i.label == "Features" for i in result.items)
