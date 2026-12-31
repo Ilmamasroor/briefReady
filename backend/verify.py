@@ -32,6 +32,9 @@ def find_quote(text: str, quote: str | None) -> str | None:
     if words[-1][-1].isalnum():
         pattern += r"(?!\w)"
     match = re.search(pattern, haystack, re.IGNORECASE)
+    bare = quote.translate(_QUOTES).strip()
+    if not match and len(bare) > 2 and bare[0] == bare[-1] and bare[0] in chr(34) + chr(39):
+        return find_quote(text, bare[1:-1])  # the model added quote marks
     return text[match.start():match.end()] if match else None
 
 
