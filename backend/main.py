@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from checklist import build_checklist
 from extract import extract
+from extract_groq import extract_groq
 from fallback import fallback
 from models import Brief, ModelOutput
 from verify import verify
@@ -33,10 +34,14 @@ class AnalyzeRequest(BaseModel):
 
 
 def _analyse(text: str) -> tuple[ModelOutput, str]:
-    try:
-        return extract(text), "ai"
-    except Exception as error:  # any model failure
-        logging.warning("extract failed: %s", str(error)[:300])
+    providers = [("gemini", extract), ("groq", extract_groq)]
+    if os.getenv("AI_PROVIDER", "gemini").strip().lower() == "groq":
+        providers.reverse()  # the other one stays as the backup
+    for name, run in providers:
+        try:
+            return run(text), "ai"
+        except Exception as error:  # any model failure
+            logging.warning("%s failed: %s", name, str(error)[:300])
     return fallback(text), "fallback"
 
 
