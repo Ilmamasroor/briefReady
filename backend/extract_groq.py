@@ -37,4 +37,7 @@ def extract_groq(request_text: str) -> ModelOutput:
     if response.status_code != 200:
         raise RuntimeError(f"Groq {response.status_code}: {response.text[:200]}")
     content = response.json()["choices"][0]["message"]["content"]
-    return _normalize_missing_items(ModelOutput.model_validate_json(content))
+    output = ModelOutput.model_validate_json(content)
+    if not output.items:  # valid JSON but nothing extracted: let the backup answer
+        raise RuntimeError("Groq returned no items")
+    return _normalize_missing_items(output)

@@ -43,3 +43,13 @@ def test_both_down_uses_fallback(monkeypatch):
     monkeypatch.setattr(main, "extract_groq", bad)
     monkeypatch.setattr(main, "extract", bad)
     assert main._analyse("Build a website")[1] == "fallback"
+
+
+def test_empty_groq_reply_is_rejected(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test")
+    monkeypatch.setattr(httpx, "post", reply(200, json.dumps({"summary": "s", "items": []})))
+    try:
+        groq.extract_groq("Build a site")
+    except RuntimeError:
+        return
+    raise AssertionError("empty items were accepted")
