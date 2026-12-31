@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,13 @@ load_dotenv(dotenv_path=ENV_PATH, override=False)
 
 DEFAULT_MODEL = "gemini-3.5-flash"
 TBD = "To be confirmed"
+
+# Bounded retry and timeout settings for Gemini API calls.
+# google-genai HttpOptions.timeout expects milliseconds.
+MAX_ATTEMPTS = 2
+REQUEST_TIMEOUT_MS = 20_000
+RETRY_DELAYS: tuple[float, ...] = (1.0,)
+RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 503})
 
 VAGUE_WORDS: tuple[str, ...] = (
     "modern",
@@ -143,6 +152,46 @@ def _build_generation_config(types_module: Any) -> Any:
     return types_module.GenerateContentConfig(**config_kwargs)
 
 
+def _build_http_options(types_module: Any) -> Any | None:
+    """Build SDK HttpOptions with a 20s timeout and no nested SDK retries."""
+    http_options_cls = getattr(types_module, "HttpOptions", None)
+    if http_options_cls is None:
+        return None
+
+    options_kwargs: dict[str, Any] = {"timeout": REQUEST_TIMEOUT_MS}
+    retry_options_cls = getattr(types_module, "HttpRetryOptions", None)
+    if retry_options_cls is not None:
+        # Keep retries strictly bounded to MAX_ATTEMPTS in our loop below.
+        options_kwargs["retry_options"] = retry_options_cls(attempts=1)
+
+    return http_options_cls(**options_kwargs)
+
+
+def _is_retryable_error(exc: Exception) -> bool:
+    """Return True only for HTTP 429/503 and temporary network/timeout errors."""
+    status_code = getattr(exc, "code", None)
+    if not isinstance(status_code, int):
+        status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code in RETRYABLE_STATUS_CODES
+
+    network_errors: list[type[BaseException]] = [
+        ConnectionError,
+        TimeoutError,
+        socket.gaierror,
+    ]
+    try:
+        import httpx
+
+        network_errors.extend(
+            [httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError]
+        )
+    except ImportError:
+        pass
+
+    return isinstance(exc, tuple(network_errors))
+
+
 def _normalize_missing_items(output: ModelOutput) -> ModelOutput:
     """Enforce schema invariants for missing items without altering quotes.
 
@@ -197,14 +246,30 @@ def extract(request_text: str) -> ModelOutput:
         ) from exc
 
     try:
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=model_name,
-            contents=_build_prompt(text),
-            config=_build_generation_config(types),
-        )
+        client_kwargs: dict[str, Any] = {"api_key": api_key}
+        http_options = _build_http_options(types)
+        if http_options is not None:
+            client_kwargs["http_options"] = http_options
+        client = genai.Client(**client_kwargs)
     except Exception as exc:
         raise ExtractionError(f"Gemini API request failed: {exc}") from exc
+
+    config = _build_generation_config(types)
+    prompt = _build_prompt(text)
+    response = None
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config,
+            )
+            break
+        except Exception as exc:
+            if attempt >= MAX_ATTEMPTS or not _is_retryable_error(exc):
+                raise ExtractionError(f"Gemini API request failed: {exc}") from exc
+            time.sleep(RETRY_DELAYS[attempt - 1])
 
     response_text = getattr(response, "text", None)
     if not isinstance(response_text, str) or not response_text.strip():
@@ -214,5 +279,8 @@ def extract(request_text: str) -> ModelOutput:
         parsed = ModelOutput.model_validate_json(response_text)
     except (ValidationError, ValueError) as exc:
         raise ExtractionError(f"Invalid Gemini structured output: {exc}") from exc
+
+    if not parsed.items:
+        raise ExtractionError("Gemini returned no items.")
 
     return _normalize_missing_items(parsed)
