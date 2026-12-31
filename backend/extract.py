@@ -75,6 +75,17 @@ EXTRACTION RULES:
     Always flag these vague words as "unclear" when present without clear
     details: {", ".join(VAGUE_WORDS)}.
   - "missing": important scope area not mentioned at all.
+- Negation and explicit exclusions:
+  - Preserve explicit negative requirements (e.g., "no blog", "do not need",
+    "don't need online payments", "do not want", "without", "exclude X") as
+    confirmed constraints — never as a "feature" or "deliverable" to build.
+  - Record each exclusion using category="constraint", status="confirmed",
+    label="Excluded: <items>" (e.g., "Excluded: blog, online payments"),
+    value="Not required: <items>", source="request", quote set to the exact
+    verbatim substring including the negation, question=null, options=[], and
+    priority=3.
+  - Do not treat uncertain phrasing (e.g., "not sure if we need a blog") as a
+    confirmed exclusion.
 - Source quotes and attribution:
   - For "confirmed" and "unclear" items: set source="request" and set quote to
     an exact verbatim substring copied character-for-character from the client
