@@ -68,7 +68,7 @@ _FEATURES_PATTERN = re.compile(
     r"\b(?:"
     r"(?:a\s+)?contact\s+form|enquir(?:y|ies)\s+form|inquir(?:y|ies)\s+form|"
     r"lead\s+form|quote\s+form|online\s+store|e-?commerce|"
-    r"shopping\s+cart|cart|checkout|payment\s+gateway|payments?|"
+    r"shopping\s+cart|cart|checkout|payment\s+gateway|(?:online\s+)?payments?|"
     r"upi|stripe|razorpay|paypal|"
     r"sign[-\s]?up|log[-\s]?in|auth(?:entication)?|user\s+accounts?|"
     r"booking|appointments?|calendar|search|filters?|blog|gallery|"
@@ -77,6 +77,64 @@ _FEATURES_PATTERN = re.compile(
     r"multilingual|dark\s+mode|reviews?|notifications?|google\s+maps|"
     r"catalog(?:ue)?|inventory|wishlist|order\s+tracking|forms?"
     r")\b",
+    re.IGNORECASE,
+)
+
+# Negation trigger phrases (supports ASCII ' and curly ’ apostrophes).
+_NEGATION_TRIGGER_PATTERN = re.compile(
+    r"\b(?:"
+    r"(?:do|does|did|will|would|should|can|could)\s+not\s+"
+    r"(?:need|want|require|include|add|build|have)|"
+    r"(?:don|doesn|didn|won|wouldn|shouldn|can|couldn)['\u2019]t\s+"
+    r"(?:need|want|require|include|add|build|have)|"
+    r"no\s+need\s+(?:for|of)|"
+    r"not\s+(?:looking\s+for|needing|wanting|requiring|including)|"
+    r"without|exclude|excluding|skip|"
+    r"no|not(?!\s+(?:sure|certain|decided|clear)\b)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_NEGATION_END_PATTERN = re.compile(
+    r"[.!?;:\n]|"
+    r"(?:,\s*|\s+)(?:"
+    r"but|however|although|though|except|instead|just|only|with|"
+    r"(?:we|i|you|they|it)\s+(?:need|want|require|do\s+need|do\s+want|prefer|"
+    r"would\s+like|['\u2019]d\s+like|also\s+need|also\s+want|have|"
+    r"will\s+provide)|"
+    r"(?:include|add|build|create|keep)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_TRAILING_NEGATION_PATTERN = re.compile(
+    r"\b(?P<target>[^.!?;,\n]+?)\s+(?:is|are)\s+not\s+"
+    r"(?:needed|required|wanted|included)\b",
+    re.IGNORECASE,
+)
+
+_UNCERTAINTY_TRIGGER_PATTERN = re.compile(
+    r"\b(?:"
+    r"not\s+(?:sure|certain|decided|clear)(?:\s+(?:if|whether|about|on))?|"
+    r"unsure(?:\s+(?:if|whether|about|on))?|"
+    r"uncertain(?:\s+(?:if|whether|about|on))?|"
+    r"undecided(?:\s+(?:if|whether|about|on))?|"
+    r"maybe|perhaps|possibly|"
+    r"(?:might|may)\s+(?:need|want|add|include)|"
+    r"considering(?:\s+(?:adding|including))?|"
+    r"thinking\s+(?:about|of)(?:\s+(?:adding|including))?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_UNCERTAINTY_END_PATTERN = re.compile(
+    r"[.!?;:\n]|"
+    r"(?:,\s*|\s+)(?:"
+    r"but|however|although|though|except|instead|definitely|certainly|"
+    r"(?:we|i|you|they|it)\s+(?:do\s+need|do\s+want|really\s+need|"
+    r"definitely\s+need|also\s+need|already\s+have|will\s+provide)"
+    r")|"
+    r",\s+(?:and\s+)?(?:we|i)\s+(?:need|want|require)",
     re.IGNORECASE,
 )
 
@@ -164,6 +222,180 @@ def _span_quote(text: str, matches: list[re.Match[str]]) -> str:
 def _overlaps_any(match: re.Match[str], spans: list[tuple[int, int]]) -> bool:
     """Return True if match overlaps any (start, end) character span."""
     return any(not (match.end() <= start or match.start() >= end) for start, end in spans)
+
+
+def _find_negated_spans(text: str) -> list[tuple[int, int]]:
+    """Find (start, end) spans in text covered by explicit negation phrases."""
+    spans: list[tuple[int, int]] = [
+        match.span() for match in _TRAILING_NEGATION_PATTERN.finditer(text)
+    ]
+
+    triggers = [
+        trigger
+        for trigger in _NEGATION_TRIGGER_PATTERN.finditer(text)
+        if not _overlaps_any(trigger, spans)
+    ]
+
+    for idx, trigger in enumerate(triggers):
+        search_start = trigger.end()
+        # Cap search at the start of the next negation trigger so consecutive
+        # clauses like "No blog, no payments" stay cleanly separated.
+        search_end = triggers[idx + 1].start() if idx + 1 < len(triggers) else len(text)
+        boundary = _NEGATION_END_PATTERN.search(text, search_start, search_end)
+        end = boundary.start() if boundary else search_end
+        # Trim trailing whitespace and punctuation (commas, dashes, etc.).
+        while end > trigger.start() and text[end - 1] in " \t\r\n,;-–—":
+            end -= 1
+        if end > trigger.end():
+            spans.append((trigger.start(), end))
+
+    spans.sort(key=lambda pair: pair[0])
+    return spans
+
+
+def _find_uncertain_spans(
+    text: str,
+    negated_spans: list[tuple[int, int]] | None = None,
+) -> list[tuple[int, int]]:
+    """Find (start, end) spans in text expressing uncertain requirements."""
+    negated = negated_spans or []
+    triggers = [
+        trigger
+        for trigger in _UNCERTAINTY_TRIGGER_PATTERN.finditer(text)
+        if not _overlaps_any(trigger, negated)
+    ]
+    spans: list[tuple[int, int]] = []
+
+    for idx, trigger in enumerate(triggers):
+        search_start = trigger.end()
+        search_end = triggers[idx + 1].start() if idx + 1 < len(triggers) else len(text)
+        boundary = _UNCERTAINTY_END_PATTERN.search(text, search_start, search_end)
+        end = boundary.start() if boundary else search_end
+        while end > trigger.start() and text[end - 1] in " \t\r\n,;-–—":
+            end -= 1
+        if end > trigger.end():
+            spans.append((trigger.start(), end))
+
+    spans.sort(key=lambda pair: pair[0])
+    return spans
+
+
+def _extract_uncertain_items(
+    text: str,
+    uncertain_spans: list[tuple[int, int]],
+    page_spans: list[tuple[int, int]],
+) -> list[Item]:
+    """Build unclear items for tentatively mentioned features or named pages."""
+    items: list[Item] = []
+    for start, end in uncertain_spans:
+        span_text = text[start:end]
+        uncertain_pages: list[str] = []
+        uncertain_features: list[str] = []
+        seen: set[str] = set()
+
+        for pattern, bucket in (
+            (_SINGLE_NAMED_PAGE_PATTERN, uncertain_pages),
+            (_FEATURES_PATTERN, uncertain_features),
+        ):
+            for match in pattern.finditer(text, start, end):
+                if pattern is _FEATURES_PATTERN and _overlaps_any(match, page_spans):
+                    continue
+                cleaned = re.sub(
+                    r"^(?:a|an)\s+", "", match.group(0).strip(), flags=re.IGNORECASE
+                )
+                key = cleaned.lower()
+                if cleaned and key not in seen:
+                    seen.add(key)
+                    bucket.append(cleaned)
+
+        all_names = uncertain_pages + uncertain_features
+        if not all_names:
+            continue
+
+        joined = ", ".join(all_names)
+        category = "deliverable" if uncertain_pages and not uncertain_features else "feature"
+        items.append(
+            Item(
+                id=f"item_uncertain_{len(items) + 1}",
+                category=category,
+                label=f"Uncertain: {joined}",
+                status="unclear",
+                value=TBD,
+                quote=span_text,
+                source="request",
+                question=f"Should we include {joined} in the first release?",
+                options=[
+                    Option(
+                        id="a",
+                        label="Include in launch",
+                        explanation=f"Build {joined} as part of the initial scope.",
+                        adds=[joined],
+                        defers=[],
+                    ),
+                    Option(
+                        id="b",
+                        label="Defer to phase 2",
+                        explanation=f"Launch without {joined} first and add it later.",
+                        adds=[],
+                        defers=[joined],
+                    ),
+                    Option(
+                        id="c",
+                        label="Skip completely",
+                        explanation=f"Leave {joined} out of scope for now.",
+                        adds=[],
+                        defers=[],
+                    ),
+                ],
+                priority=2,
+            )
+        )
+    return items
+
+
+def _extract_exclusion_items(
+    text: str,
+    negated_spans: list[tuple[int, int]],
+    page_spans: list[tuple[int, int]],
+) -> list[Item]:
+    """Build confirmed constraint items for explicitly excluded features/pages."""
+    items: list[Item] = []
+    for start, end in negated_spans:
+        span_text = text[start:end]
+        excluded_names: list[str] = []
+        seen: set[str] = set()
+
+        for pattern in (_SINGLE_NAMED_PAGE_PATTERN, _FEATURES_PATTERN):
+            for match in pattern.finditer(text, start, end):
+                # Skip a bare feature name if it belongs to a named page
+                # (e.g., "gallery" inside "gallery page") inside this same span.
+                if pattern is _FEATURES_PATTERN and _overlaps_any(match, page_spans):
+                    continue
+                cleaned = re.sub(r"^(?:a|an)\s+", "", match.group(0).strip(), flags=re.IGNORECASE)
+                key = cleaned.lower()
+                if cleaned and key not in seen:
+                    seen.add(key)
+                    excluded_names.append(cleaned)
+
+        if not excluded_names:
+            continue
+
+        joined = ", ".join(excluded_names)
+        items.append(
+            Item(
+                id=f"item_exclusion_{len(items) + 1}",
+                category="constraint",
+                label=f"Excluded: {joined}",
+                status="confirmed",
+                value=f"Not required: {joined}",
+                quote=span_text,
+                source="request",
+                question=None,
+                options=[],
+                priority=3,
+            )
+        )
+    return items
 
 
 def _unique_values(matches: list[re.Match[str]]) -> list[str]:
@@ -429,10 +661,17 @@ def _vague_word_item(index: int, word: str, exact_quote: str) -> Item:
     )
 
 
-def _check_pages(text: str) -> Item:
-    count_matches = list(_PAGES_COUNT_PATTERN.finditer(text))
-    named_single_matches = list(_SINGLE_NAMED_PAGE_PATTERN.finditer(text))
-    page_list_matches = list(_PAGE_LIST_PATTERN.finditer(text))
+def _check_pages(text: str, negated_spans: list[tuple[int, int]] | None = None) -> Item:
+    negated = negated_spans or []
+    count_matches = [
+        m for m in _PAGES_COUNT_PATTERN.finditer(text) if not _overlaps_any(m, negated)
+    ]
+    named_single_matches = [
+        m for m in _SINGLE_NAMED_PAGE_PATTERN.finditer(text) if not _overlaps_any(m, negated)
+    ]
+    page_list_matches = [
+        m for m in _PAGE_LIST_PATTERN.finditer(text) if not _overlaps_any(m, negated)
+    ]
 
     if count_matches:
         all_matches = sorted(
@@ -480,8 +719,12 @@ def _check_pages(text: str) -> Item:
     )
 
 
-def _check_features(text: str, page_list_spans: list[tuple[int, int]] | None = None) -> Item:
-    excluded = page_list_spans or []
+def _check_features(
+    text: str,
+    page_list_spans: list[tuple[int, int]] | None = None,
+    negated_spans: list[tuple[int, int]] | None = None,
+) -> Item:
+    excluded = (page_list_spans or []) + (negated_spans or [])
     matches = [
         match
         for match in _FEATURES_PATTERN.finditer(text)
@@ -669,6 +912,9 @@ def fallback(request_text: str) -> ModelOutput:
     """
     text = _validate_request(request_text)
     vague_found = _detect_vague_words(text)
+    negated_spans = _find_negated_spans(text)
+    uncertain_spans = _find_uncertain_spans(text, negated_spans)
+    excluded_spans = negated_spans + uncertain_spans
     page_spans = [
         match.span() for match in _PAGE_LIST_PATTERN.finditer(text)
     ] + [
@@ -676,8 +922,8 @@ def fallback(request_text: str) -> ModelOutput:
     ]
 
     items: list[Item] = [
-        _check_pages(text),
-        _check_features(text, page_spans),
+        _check_pages(text, excluded_spans),
+        _check_features(text, page_spans, excluded_spans),
         _check_content(text),
         _check_deadline(text, vague_found),
         _check_definition_of_done(text),
@@ -689,5 +935,8 @@ def fallback(request_text: str) -> ModelOutput:
             continue
         items.append(_vague_word_item(vague_index, word, exact_quote))
         vague_index += 1
+
+    items.extend(_extract_exclusion_items(text, negated_spans, page_spans))
+    items.extend(_extract_uncertain_items(text, uncertain_spans, page_spans))
 
     return ModelOutput(summary=_build_summary(items), items=items)
